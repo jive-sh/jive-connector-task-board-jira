@@ -1,0 +1,126 @@
+import { Effect, Option, Schema, pipe } from "effect";
+import { REDIRECT_URI, REFRESH_SCOPE, SCOPES } from "../../oauth-app";
+import { jiraPath } from "./apiPath";
+import { decoded, succeeded, unexpected } from "./answers";
+import { JiraFailure } from "./failure";
+import { JiraHttp, type JiraToken } from "./http/interface";
+
+/** The sign-in: from the one-time code connect code brought, to the sealed credential, its renewal and its end. */
+
+export interface Credential {
+  readonly blob: string;
+  readonly expiresAt: number | null;
+  readonly refreshable: boolean;
+}
+
+interface Issued {
+  readonly accessToken: string;
+  readonly refreshToken: string;
+  readonly expiresAt: number;
+}
+
+const CLOUD_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const ConnectBlob = Schema.fromJsonString(Schema.Struct({ code: Schema.String, codeVerifier: Schema.String }));
+const StoredToken = Schema.fromJsonString(Schema.Struct({ accessToken: Schema.String, refreshToken: Schema.String, cloudId: Schema.String, siteUrl: Schema.String }));
+const TokenAnswer = Schema.fromJsonString(Schema.Struct({
+  access_token: Schema.String,
+  refresh_token: Schema.optionalKey(Schema.String),
+  expires_in: Schema.Number,
+  scope: Schema.String,
+}));
+const Sites = Schema.fromJsonString(Schema.Array(Schema.Struct({ id: Schema.String, url: Schema.String, scopes: Schema.Array(Schema.String) })));
+const Myself = Schema.fromJsonString(Schema.Struct({ accountId: Schema.String, displayName: Schema.String }));
+
+const namesOf = (scope: string): ReadonlyArray<string> => scope.split(/\s+/).filter((name) => name !== "" && name !== REFRESH_SCOPE);
+
+const sameScopes = (scope: string): boolean => {
+  const given = new Set(namesOf(scope));
+  return given.size === SCOPES.length && SCOPES.every((name) => given.has(name));
+};
+
+const maybeStored = (blob: string) => Schema.decodeUnknownOption(StoredToken)(blob);
+
+/** The token Jira's own calls carry, out of a sealed blob. Throws on one this connector didn't write, which the gate answers as unreadable. */
+export const tokenOf = (blob: string): JiraToken => Schema.decodeUnknownSync(StoredToken)(blob);
+
+/** What no answer may hold. */
+export const secretsOf = ({ accessToken, refreshToken }: JiraToken): ReadonlyArray<string> => [accessToken, refreshToken];
+
+/** Ends this sign-in's refresh token at Atlassian. The access token it came with ends by itself within the hour. */
+export function* end({ refreshToken }: { readonly refreshToken: string }): Effect.fn.Return<void, JiraFailure, JiraHttp> {
+  const http = yield* JiraHttp;
+  const answer = yield* http.revoke(refreshToken);
+  if (!succeeded(answer)) return yield* unexpected({ answer, doing: "ending the sign-in" });
+}
+
+/** Asks the token endpoint, and keeps a token only when it has exactly the read scopes asked for. */
+function* askForToken({ form, doing }: {
+  readonly form: Readonly<Record<string, string>>;
+  readonly doing: string;
+}): Effect.fn.Return<Issued, JiraFailure, JiraHttp> {
+  const http = yield* JiraHttp;
+  // Measured before the request, so the expiry is never later than Atlassian's.
+  const askedAt = Date.now();
+  const answer = yield* http.oauthToken(form);
+  if (!succeeded(answer)) return yield* new JiraFailure({ message: `${doing}: Atlassian refused (HTTP ${answer.status}); connect Jira again` });
+  const body = yield* decoded({ schema: TokenAnswer, answer, doing });
+  const refreshToken = body.refresh_token;
+  if (refreshToken === undefined) return yield* new JiraFailure({ code: "noRefreshToken", message: `${doing}: Atlassian gave no refresh token, so the sign-in can't last; connect Jira again` });
+  if (!sameScopes(body.scope)) {
+    yield* Effect.ignore(Effect.gen(() => end({ refreshToken })));
+    return yield* new JiraFailure({ code: "otherPermissions", message: `${doing}: Atlassian gave other permissions than "${SCOPES.join(" ")}", so the sign-in was ended` });
+  }
+  return { accessToken: body.access_token, refreshToken, expiresAt: askedAt + body.expires_in * 1000 };
+}
+
+/** The one Jira site the sign-in is for. Atlassian's consent page has the person choose a site; more than one can be no choice of theirs. */
+function* site(accessToken: string): Effect.fn.Return<{ readonly cloudId: string; readonly siteUrl: string }, JiraFailure, JiraHttp> {
+  const doing = "connecting Jira";
+  const http = yield* JiraHttp;
+  const answer = yield* http.read({ accessToken, path: ["oauth", "token", "accessible-resources"] });
+  if (!succeeded(answer)) return yield* unexpected({ answer, doing });
+  const sites = (yield* decoded({ schema: Sites, answer, doing })).filter(({ scopes }) => scopes.includes("read:jira-work"));
+  const [one, ...others] = sites;
+  if (one === undefined) return yield* new JiraFailure({ message: `${doing}: the sign-in reaches no Jira site` });
+  if (others.length > 0) return yield* new JiraFailure({ message: `${doing}: the sign-in reaches ${sites.length} Jira sites, and a connection is for one` });
+  if (!CLOUD_ID.test(one.id) || !URL.canParse(one.url) || new URL(one.url).protocol !== "https:") return yield* new JiraFailure({ message: `${doing}: Atlassian's answer names no Jira site` });
+  return { cloudId: one.id, siteUrl: new URL(one.url).origin };
+}
+
+export function* exchange({ blob }: { readonly blob: string }): Effect.fn.Return<
+  { readonly credential: Credential; readonly account: { readonly id: string; readonly name: string } },
+  JiraFailure,
+  JiraHttp
+> {
+  const doing = "connecting Jira";
+  const maybeBrought = Schema.decodeUnknownOption(ConnectBlob)(blob);
+  if (Option.isNone(maybeBrought)) return yield* new JiraFailure({ message: `${doing}: what the connect code brought isn't a Jira sign-in` });
+  const { code, codeVerifier } = maybeBrought.value;
+  const { accessToken, refreshToken, expiresAt } = yield* askForToken({ form: { grant_type: "authorization_code", code, code_verifier: codeVerifier, redirect_uri: REDIRECT_URI }, doing });
+  const http = yield* JiraHttp;
+  const read = Effect.gen(function* () {
+    const { cloudId, siteUrl } = yield* site(accessToken);
+    const answer = yield* http.read({ accessToken, path: jiraPath(cloudId, "myself") });
+    if (!succeeded(answer)) return yield* unexpected({ answer, doing });
+    const account = yield* decoded({ schema: Myself, answer, doing });
+    return { cloudId, siteUrl, account };
+  });
+  // A connection is stored only with its account and site, so a sign-in without them isn't left behind.
+  const { cloudId, siteUrl, account } = yield* pipe(read, Effect.tapError(() => Effect.ignore(Effect.gen(() => end({ refreshToken })))));
+  return {
+    credential: { blob: JSON.stringify({ accessToken, refreshToken, cloudId, siteUrl }), expiresAt, refreshable: true },
+    // The same person on another site is another account: its grants name other boards.
+    account: { id: `${cloudId}/${account.accountId}`, name: `${account.displayName} at ${new URL(siteUrl).host}` },
+  };
+}
+
+/** Atlassian's refresh tokens work once: the answer's replaces the one used. */
+export function* refresh({ blob }: { readonly blob: string }): Effect.fn.Return<Credential, JiraFailure, JiraHttp> {
+  const doing = "renewing the Jira sign-in";
+  const maybePrevious = maybeStored(blob);
+  if (Option.isNone(maybePrevious)) return yield* new JiraFailure({ message: `${doing}: the credential has no refresh token` });
+  const { cloudId, siteUrl, refreshToken: used } = maybePrevious.value;
+  const { accessToken, refreshToken, expiresAt } = yield* askForToken({ form: { grant_type: "refresh_token", refresh_token: used }, doing });
+  return { blob: JSON.stringify({ accessToken, refreshToken, cloudId, siteUrl }), expiresAt, refreshable: true };
+}
