@@ -62,6 +62,7 @@ export class FakeJira {
   broken: { readonly status: number; readonly headers?: Readonly<Record<string, string>> } | null = null;
   sitesBroken = false;
   revokeBroken = false;
+  tokenBroken = false;
   ended: Array<string> = [];
   accountId = "account-1";
   private refreshTokens = new Set<string>();
@@ -108,6 +109,7 @@ export class FakeJira {
   }
 
   private token(form: Record<string, string>): Response {
+    if (this.tokenBroken) return new Response(null, { status: 503 });
     if (form["client_id"] !== CLIENT_ID || "client_secret" in form) return Response.json({ error: "invalid_client" }, { status: 401 });
     if (form["grant_type"] === "refresh_token") {
       // Single use, as Atlassian's rotating refresh tokens are.

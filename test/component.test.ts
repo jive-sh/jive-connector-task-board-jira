@@ -580,6 +580,18 @@ describe("the sign-in", () => {
     expect(jira.writes).toEqual(["/oauth/token", "/oauth/token"]);
   });
 
+  test("that Atlassian couldn't renew is renewed by the next call, with no wait", async () => {
+    jira.issues = [issue("ABC-1")];
+    await allow([readTasks()]);
+    await due();
+    jira.tokenBroken = true;
+    expect(await getTask("abc/abc-1")).toMatchObject({ status: "refused" });
+    jira.tokenBroken = false;
+    const askedAt = Date.now();
+    expect(await getTask("abc/abc-1")).toMatchObject({ status: "found" });
+    expect(Date.now() - askedAt).toBeLessThan(10_000);
+  });
+
   test("keeps for an hour, which is what Atlassian gives", async () => {
     const { expiresAt } = await query("connection:status", { connection, organization: "org" });
     expect(expiresAt - Date.now()).toBeGreaterThan(3_500_000);

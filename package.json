@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "effect": "4.1.7",
-    "jive-abstract-connector": "^0.5.0",
+    "jive-abstract-connector": "^0.5.1",
     "jive-abstract-connector-task-board": "^0.1.0"
   },
   "peerDependencies": {

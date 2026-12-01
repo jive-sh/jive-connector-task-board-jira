@@ -1,6 +1,7 @@
 import { defineConnector } from "jive-abstract-connector";
 import { taskBoard } from "jive-abstract-connector-task-board";
 import { ATLASSIAN } from "./jira/http/impl";
+import type { JiraToken } from "./jira/http/interface";
 import { jiraSystem } from "./jira/system";
 
 const { board, task } = taskBoard.resourceTypes;
@@ -18,7 +19,7 @@ const readOnlyTaskBoard = {
 };
 
 /** Jira behind `defineConnector`'s check of the grant and the connection's reach, which every function here goes through. */
-export const connector = defineConnector({
+export const connector: ReturnType<typeof defineConnector<readonly [typeof readOnlyTaskBoard], JiraToken>> = defineConnector({
   providers: [readOnlyTaskBoard],
   system: jiraSystem(() => ({ api: process.env["JIRA_API_URL"] ?? ATLASSIAN.api, auth: process.env["JIRA_AUTH_URL"] ?? ATLASSIAN.auth })),
 });
