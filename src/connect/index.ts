@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import type { Connect, ConnectFailed, ConnectHost } from "jive-abstract-connector";
+import { jiraIdentity } from "../identity";
 import { OAUTH_CLIENT_ID, REDIRECT_URI, REFRESH_SCOPE, SCOPES } from "../oauth-app";
 
 const AUTHORIZE = "https://auth.atlassian.com/authorize";
@@ -52,7 +53,7 @@ function* signIn(host: ConnectHost): Effect.fn.Return<string, ConnectFailed> {
 }
 
 export const connect: Connect = {
-  hosts: ["extension"],
+  hosts: jiraIdentity.connectHosts,
   run: (host) => Effect.map(Effect.gen(() => signIn(host)), (blob) => ({ blob, expiresAt: null, refreshable: false })),
 };
 

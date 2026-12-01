@@ -1,4 +1,5 @@
 import { Effect, Layer, pipe } from "effect";
+import { jiraIdentity } from "../../identity";
 import type { JiraFailure } from "./failure";
 import * as boards from "./boards";
 import { jiraHttpLayer, type AtlassianAddresses } from "./http/impl";
@@ -19,7 +20,7 @@ const NO_CREDENTIAL = { status: "refused" as const, reason: "the Jira connector 
 export const jiraSystem = (addresses: () => AtlassianAddresses) => {
   const run = <A>(step: () => Effect.fn.Return<A, JiraFailure, JiraHttp>): Effect.Effect<A, JiraFailure> => pipe(Effect.gen(step), Effect.provide(Layer.suspend(() => jiraHttpLayer(addresses()))));
   return {
-    system: "jira",
+    system: jiraIdentity.system,
     refusals: {
       otherPermissions: "Atlassian gave other permissions than the read scopes; the sign-in was ended",
       noRefreshToken: "Atlassian gave no refresh token; connect Jira again",

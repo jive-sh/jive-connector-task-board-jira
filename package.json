@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "name": "jive-connector-task-board-jira",
   "description": "A Jive connector to Jira Cloud: a Convex component that reads boards and tasks as one connected Atlassian account, implementing jive-abstract-connector-task-board's contract.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "type": "module",
   "scripts": {
