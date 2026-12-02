@@ -4,6 +4,7 @@ import { jiraPath } from "./apiPath";
 import { decoded, succeeded, unexpected } from "./answers";
 import { JiraFailure } from "./failure";
 import { JiraHttp, type JiraToken } from "./http/interface";
+import { clientParameters, serverOAuthClient, type ServerOAuthClient } from "./oauthClient";
 
 /** The sign-in: from the one-time code connect code brought, to the sealed credential, its renewal and its end. */
 
@@ -22,7 +23,8 @@ interface Issued {
 const CLOUD_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const ConnectBlob = Schema.fromJsonString(Schema.Struct({ code: Schema.String, codeVerifier: Schema.String }));
-const StoredToken = Schema.fromJsonString(Schema.Struct({ accessToken: Schema.String, refreshToken: Schema.String, cloudId: Schema.String, siteUrl: Schema.String }));
+const CallbackBlob = Schema.fromJsonString(Schema.Struct({ code: Schema.NonEmptyString, verifier: Schema.NonEmptyString, redirectUri: Schema.String }));
+const StoredToken = Schema.fromJsonString(Schema.Struct({ accessToken: Schema.String, refreshToken: Schema.String, cloudId: Schema.String, siteUrl: Schema.String, serverOAuth: Schema.optionalKey(Schema.Literal(true)) }));
 const TokenAnswer = Schema.fromJsonString(Schema.Struct({
   access_token: Schema.String,
   refresh_token: Schema.optionalKey(Schema.String),
@@ -48,27 +50,30 @@ export const tokenOf = (blob: string): JiraToken => Schema.decodeUnknownSync(Sto
 export const secretsOf = ({ accessToken, refreshToken }: JiraToken): ReadonlyArray<string> => [accessToken, refreshToken];
 
 /** Ends this sign-in's refresh token at Atlassian. The access token it came with ends by itself within the hour. */
-export function* end({ refreshToken }: { readonly refreshToken: string }): Effect.fn.Return<void, JiraFailure, JiraHttp> {
+export function* end({ refreshToken, serverOAuth }: { readonly refreshToken: string; readonly serverOAuth?: true }): Effect.fn.Return<void, JiraFailure, JiraHttp> {
   const http = yield* JiraHttp;
-  const answer = yield* http.revoke(refreshToken);
+  const client = serverOAuth === true ? serverOAuthClient() : undefined;
+  if (client === null) return yield* new JiraFailure({ message: "Jira's server OAuth client is unavailable" });
+  const answer = yield* http.revoke(refreshToken, clientParameters(client));
   if (!succeeded(answer)) return yield* unexpected({ answer, doing: "ending the sign-in" });
 }
 
 /** Asks the token endpoint, and keeps a token only when it has exactly the read scopes asked for. */
-function* askForToken({ form, doing }: {
+function* askForToken({ form, doing, client }: {
   readonly form: Readonly<Record<string, string>>;
   readonly doing: string;
+  readonly client?: ServerOAuthClient;
 }): Effect.fn.Return<Issued, JiraFailure, JiraHttp> {
   const http = yield* JiraHttp;
   // Measured before the request, so the expiry is never later than Atlassian's.
   const askedAt = Date.now();
-  const answer = yield* http.oauthToken(form);
+  const answer = yield* http.oauthToken({ ...clientParameters(client), ...form });
   if (!succeeded(answer)) return yield* new JiraFailure({ message: `${doing}: Atlassian refused (HTTP ${answer.status}); connect Jira again` });
   const body = yield* decoded({ schema: TokenAnswer, answer, doing });
   const refreshToken = body.refresh_token;
   if (refreshToken === undefined) return yield* new JiraFailure({ code: "noRefreshToken", message: `${doing}: Atlassian gave no refresh token, so the sign-in can't last; connect Jira again` });
   if (!sameScopes(body.scope)) {
-    yield* Effect.ignore(Effect.gen(() => end({ refreshToken })));
+    yield* Effect.ignore(Effect.gen(() => http.revoke(refreshToken, clientParameters(client))));
     return yield* new JiraFailure({ code: "otherPermissions", message: `${doing}: Atlassian gave other permissions than "${SCOPES.join(" ")}", so the sign-in was ended` });
   }
   return { accessToken: body.access_token, refreshToken, expiresAt: askedAt + body.expires_in * 1000 };
@@ -94,10 +99,26 @@ export function* exchange({ blob }: { readonly blob: string }): Effect.fn.Return
   JiraHttp
 > {
   const doing = "connecting Jira";
-  const maybeBrought = Schema.decodeUnknownOption(ConnectBlob)(blob);
-  if (Option.isNone(maybeBrought)) return yield* new JiraFailure({ message: `${doing}: what the connect code brought isn't a Jira sign-in` });
-  const { code, codeVerifier } = maybeBrought.value;
-  const { accessToken, refreshToken, expiresAt } = yield* askForToken({ form: { grant_type: "authorization_code", code, code_verifier: codeVerifier, redirect_uri: REDIRECT_URI }, doing });
+  const callback = Schema.decodeUnknownOption(CallbackBlob)(blob);
+  const legacy = Schema.decodeUnknownOption(ConnectBlob)(blob);
+  let form: Record<string, string>;
+  let client: ServerOAuthClient | undefined;
+  if (Option.isSome(callback)) {
+    const registered = serverOAuthClient();
+    if (registered === null || callback.value.redirectUri !== registered.redirectUri || !/^[A-Za-z0-9_-]{43,128}$/.test(callback.value.verifier)) {
+      return yield* new JiraFailure({ message: "Jira's server OAuth callback is unavailable" });
+    }
+    client = registered;
+    form = { code: callback.value.code, code_verifier: callback.value.verifier, redirect_uri: registered.redirectUri };
+  } else if (Option.isSome(legacy)) {
+    form = { code: legacy.value.code, code_verifier: legacy.value.codeVerifier, redirect_uri: REDIRECT_URI };
+  } else {
+    return yield* new JiraFailure({ message: `${doing}: Jira did not return a supported authorization` });
+  }
+  const marker = client === undefined ? {} : { serverOAuth: true as const };
+  const { accessToken, refreshToken, expiresAt } = yield* askForToken({
+    form: { grant_type: "authorization_code", ...form }, doing, ...(client === undefined ? {} : { client }),
+  });
   const http = yield* JiraHttp;
   const read = Effect.gen(function* () {
     const { cloudId, siteUrl } = yield* site(accessToken);
@@ -107,9 +128,9 @@ export function* exchange({ blob }: { readonly blob: string }): Effect.fn.Return
     return { cloudId, siteUrl, account };
   });
   // A connection is stored only with its account and site, so a sign-in without them isn't left behind.
-  const { cloudId, siteUrl, account } = yield* pipe(read, Effect.tapError(() => Effect.ignore(Effect.gen(() => end({ refreshToken })))));
+  const { cloudId, siteUrl, account } = yield* pipe(read, Effect.tapError(() => Effect.ignore(Effect.gen(() => end({ refreshToken, ...marker })))));
   return {
-    credential: { blob: JSON.stringify({ accessToken, refreshToken, cloudId, siteUrl }), expiresAt, refreshable: true },
+    credential: { blob: JSON.stringify({ accessToken, refreshToken, cloudId, siteUrl, ...marker }), expiresAt, refreshable: true },
     // The same person on another site is another account: its grants name other boards.
     account: { id: `${cloudId}/${account.accountId}`, name: `${account.displayName} at ${new URL(siteUrl).host}` },
   };
@@ -120,7 +141,11 @@ export function* refresh({ blob }: { readonly blob: string }): Effect.fn.Return<
   const doing = "renewing the Jira sign-in";
   const maybePrevious = maybeStored(blob);
   if (Option.isNone(maybePrevious)) return yield* new JiraFailure({ message: `${doing}: the credential has no refresh token` });
-  const { cloudId, siteUrl, refreshToken: used } = maybePrevious.value;
-  const { accessToken, refreshToken, expiresAt } = yield* askForToken({ form: { grant_type: "refresh_token", refresh_token: used }, doing });
-  return { blob: JSON.stringify({ accessToken, refreshToken, cloudId, siteUrl }), expiresAt, refreshable: true };
+  const { cloudId, siteUrl, refreshToken: used, serverOAuth } = maybePrevious.value;
+  const client = serverOAuth === true ? serverOAuthClient() : undefined;
+  if (client === null) return yield* new JiraFailure({ message: "Jira's server OAuth client is unavailable" });
+  const { accessToken, refreshToken, expiresAt } = yield* askForToken({
+    form: { grant_type: "refresh_token", refresh_token: used }, doing, ...(client === undefined ? {} : { client }),
+  });
+  return { blob: JSON.stringify({ accessToken, refreshToken, cloudId, siteUrl, serverOAuth }), expiresAt, refreshable: true };
 }

@@ -41,8 +41,8 @@ class JiraHttpImpl implements IJiraHttp {
     return yield* this.send({ request: this.oauth("token", form), named: "the sign-in" });
   }
 
-  *revoke(refreshToken: string): Effect.fn.Return<JiraAnswer, JiraFailure> {
-    return yield* this.send({ request: this.oauth("revoke", { token: refreshToken }), named: "the end of the sign-in" });
+  *revoke(refreshToken: string, client?: Readonly<Record<string, string>>): Effect.fn.Return<JiraAnswer, JiraFailure> {
+    return yield* this.send({ request: this.oauth("revoke", { ...client, token: refreshToken }), named: "the end of the sign-in" });
   }
 
   private oauth(endpoint: "token" | "revoke", form: Readonly<Record<string, string>>): HttpClientRequest.HttpClientRequest {

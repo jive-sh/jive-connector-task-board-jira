@@ -1,1 +1,1 @@
-export { jiraIdentity } from "../identity";
+export { jiraIdentity, jiraOAuth } from "../identity";

@@ -7,6 +7,7 @@ export interface JiraToken {
   /** The one Jira site the sign-in is for: its id in Atlassian's API, and its address as people open it. */
   readonly cloudId: string;
   readonly siteUrl: string;
+  readonly serverOAuth?: true;
 }
 
 /** A path as segments, each escaped on its own, so no value in one can reach another part of Atlassian's API. */
@@ -31,7 +32,7 @@ export interface IJiraHttp {
   /** Atlassian's OAuth token endpoint, as a public client. */
   oauthToken(form: Readonly<Record<string, string>>): Effect.fn.Return<JiraAnswer, JiraFailure>;
   /** Atlassian's OAuth revocation endpoint, for one refresh token. */
-  revoke(refreshToken: string): Effect.fn.Return<JiraAnswer, JiraFailure>;
+  revoke(refreshToken: string, client?: Readonly<Record<string, string>>): Effect.fn.Return<JiraAnswer, JiraFailure>;
 }
 
 export class JiraHttp extends Context.Service<JiraHttp, IJiraHttp>()("JiraHttp") {}

@@ -62,6 +62,7 @@ export class FakeJira {
   broken: { readonly status: number; readonly headers?: Readonly<Record<string, string>> } | null = null;
   sitesBroken = false;
   revokeBroken = false;
+  serverOAuth?: { clientId: string; clientSecret: string; redirectUri: string };
   tokenBroken = false;
   ended: Array<string> = [];
   accountId = "account-1";
@@ -110,17 +111,22 @@ export class FakeJira {
 
   private token(form: Record<string, string>): Response {
     if (this.tokenBroken) return new Response(null, { status: 503 });
-    if (form["client_id"] !== CLIENT_ID || "client_secret" in form) return Response.json({ error: "invalid_client" }, { status: 401 });
+    if (!this.acceptsClient(form)) return Response.json({ error: "invalid_client" }, { status: 401 });
     if (form["grant_type"] === "refresh_token") {
       // Single use, as Atlassian's rotating refresh tokens are.
       return this.refreshTokens.delete(form["refresh_token"] ?? "") ? this.issueToken() : Response.json({ error: "unauthorized_client", error_description: "refresh_token is invalid" }, { status: 403 });
     }
-    const right = form["grant_type"] === "authorization_code" && form["code"] === CODE && form["code_verifier"] === VERIFIER && form["redirect_uri"] === REDIRECT;
+    const right = form["grant_type"] === "authorization_code" && form["code"] === CODE && form["code_verifier"] === VERIFIER && form["redirect_uri"] === (form["client_id"] === CLIENT_ID ? REDIRECT : this.serverOAuth?.redirectUri);
     return right ? this.issueToken() : Response.json({ error: "invalid_request", error_description: "authorization_code is invalid" }, { status: 400 });
   }
 
+  private acceptsClient(form: Record<string, string>): boolean {
+    if (form["client_id"] === CLIENT_ID) return !("client_secret" in form);
+    return this.serverOAuth !== undefined && form["client_id"] === this.serverOAuth.clientId && form["client_secret"] === this.serverOAuth.clientSecret;
+  }
+
   private revoke(form: Record<string, string>): Response {
-    if (this.revokeBroken || form["client_id"] !== CLIENT_ID) return new Response(null, { status: 500 });
+    if (this.revokeBroken || !this.acceptsClient(form)) return new Response(null, { status: 500 });
     this.refreshTokens.delete(form["token"] ?? "");
     this.ended.push(form["token"] ?? "");
     return new Response(null, { status: 200 });

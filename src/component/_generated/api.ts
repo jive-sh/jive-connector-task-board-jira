@@ -19,6 +19,7 @@ import type * as jira_failure from "../jira/failure.js";
 import type * as jira_http_impl from "../jira/http/impl.js";
 import type * as jira_http_interface from "../jira/http/interface.js";
 import type * as jira_keys from "../jira/keys.js";
+import type * as jira_oauthClient from "../jira/oauthClient.js";
 import type * as jira_signIn from "../jira/signIn.js";
 import type * as jira_system from "../jira/system.js";
 import type * as jira_tasks from "../jira/tasks.js";
@@ -43,6 +44,7 @@ const fullApi: ApiFromModules<{
   "jira/http/impl": typeof jira_http_impl;
   "jira/http/interface": typeof jira_http_interface;
   "jira/keys": typeof jira_keys;
+  "jira/oauthClient": typeof jira_oauthClient;
   "jira/signIn": typeof jira_signIn;
   "jira/system": typeof jira_system;
   "jira/tasks": typeof jira_tasks;

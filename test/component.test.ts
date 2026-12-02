@@ -16,7 +16,7 @@ const modules = {
   "/convex/boards.ts": () => import("../src/component/boards"),
   "/convex/tasks.ts": () => import("../src/component/tasks"),
 };
-const ENVIRONMENT = ["CONNECTION_KEY", "JIRA_API_URL", "JIRA_AUTH_URL"] as const;
+const ENVIRONMENT = ["CONNECTION_KEY", "JIRA_API_URL", "JIRA_AUTH_URL", "JIRA_OAUTH_CLIENT_ID", "JIRA_OAUTH_CLIENT_SECRET", "JIRA_OAUTH_REDIRECT_URI"] as const;
 const before = new Map(ENVIRONMENT.map((name) => [name, process.env[name]]));
 const CALLER = { holder: "workflow:org/reader", organization: "org" };
 
@@ -463,6 +463,34 @@ describe("pagination", () => {
 describe("the sign-in", () => {
   test("is exchanged without a secret, for an account named by its site and person", async () => {
     expect(await connectTo(["*"], "org2")).toMatchObject({ status: "connected", account: { id: `${CLOUD_ID}/account-1`, name: "Invented Account at example.atlassian.net" } });
+  });
+
+  test("server OAuth accepts only its configured callback and uses that client to refresh and revoke", async () => {
+    const client = { clientId: "jive-fixture-client", clientSecret: "jive-fixture-only", redirectUri: "https://jive-test.convex.site/connectors/oauth/callback" };
+    jira.serverOAuth = client;
+    process.env["JIRA_OAUTH_CLIENT_ID"] = client.clientId;
+    process.env["JIRA_OAUTH_CLIENT_SECRET"] = client.clientSecret;
+    process.env["JIRA_OAUTH_REDIRECT_URI"] = client.redirectUri;
+    try {
+      const blob = (redirectUri: string) => JSON.stringify({ code: CODE, verifier: VERIFIER, redirectUri });
+      expect(await connectTo(["*"], "server-org", blob("https://wrong.example/connectors/oauth/callback"))).toMatchObject({ status: "refused" });
+      expect(jira.writes).toEqual([]);
+      const result = await connectTo(["*"], "server-org", blob(client.redirectUri));
+      expect(result.status).toBe("connected");
+      await t.run(async ({ db }) => {
+        const id = db.normalizeId("connections", result.connection);
+        if (id === null) throw new Error("Expected a stored connection");
+        await db.patch(id, { expiresAt: Date.now() - 1 });
+      });
+      await t.mutation(makeFunctionReference<"mutation">("connection:allow"), {
+        connection: result.connection, organization: "server-org", holder: CALLER.holder, grants: [readBoards()],
+      });
+      await run("boards:list", { connection: result.connection, caller: { ...CALLER, organization: "server-org" }, parent: {} });
+      expect(await run("connection:disconnect", { connection: result.connection, organization: "server-org" })).toEqual({ status: "disconnected" });
+      expect(jira.writes).toEqual(["/oauth/token", "/oauth/token", "/oauth/revoke"]);
+    } finally {
+      for (const name of ENVIRONMENT.slice(3)) delete process.env[name];
+    }
   });
 
   test("is sealed at rest, and in no function's answer", async () => {
