@@ -22,4 +22,5 @@ const readOnlyTaskBoard = {
 export const connector: ReturnType<typeof defineConnector<readonly [typeof readOnlyTaskBoard], JiraToken>> = defineConnector({
   providers: [readOnlyTaskBoard],
   system: jiraSystem(() => ({ api: process.env["JIRA_API_URL"] ?? ATLASSIAN.api, auth: process.env["JIRA_AUTH_URL"] ?? ATLASSIAN.auth })),
+  requireAccountActivation: () => process.env["REQUIRE_ACCOUNT_ACTIVATION"] === "true",
 });

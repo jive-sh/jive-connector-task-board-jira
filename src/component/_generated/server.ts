@@ -42,6 +42,7 @@ type Env = {
   readonly CONNECTION_KEY: string | undefined;
   readonly JIRA_API_URL: string | undefined;
   readonly JIRA_AUTH_URL: string | undefined;
+  readonly REQUIRE_ACCOUNT_ACTIVATION: "true" | undefined;
 };
 
 /**

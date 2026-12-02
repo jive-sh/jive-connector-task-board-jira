@@ -41,6 +41,11 @@ export default app;
 
 `CONNECTION_KEY` is `<version>:<base64 of 32 random bytes>`. Without a usable one nothing connects.
 
+An app can set the component environment variable `REQUIRE_ACCOUNT_ACTIVATION` to `"true"` to stage a migration
+from one account per organization. A same-account reconnect keeps its connection ID. Before enabling additional
+accounts with `connection.activateAdditionalAccounts`, pin existing bindings to their connection IDs. Use
+`connection.forOrganization` to list connections and pass a selected connection ID to resource calls.
+
 ## What it reads
 
 A **board** is a Jira project and a **task** is an issue. A board's id is the project's key, and a task's is

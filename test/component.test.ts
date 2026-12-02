@@ -621,13 +621,19 @@ describe("the sign-in", () => {
     expect(await query("connection:status", { connection, organization: "org" })).toMatchObject({ status: "connected" });
   });
 
-  test("of another person on the same site drops the grants of the one before", async () => {
+  test("of another person on the same site keeps both connections and their grants separate", async () => {
     jira.issues = [issue("ABC-1")];
     await allow([readTasks()]);
     expect(await connectTo(["*"])).toMatchObject({ status: "connected", connection });
     expect(await getTask("abc/abc-1")).toMatchObject({ status: "found" });
     jira.accountId = "account-9";
-    expect(await connectTo(["*"])).toMatchObject({ status: "connected", connection });
-    expect(await getTask("abc/abc-1")).toMatchObject({ status: "refused" });
+    const second = await connectTo(["*"]);
+    expect(second).toMatchObject({ status: "connected" });
+    expect(second.connection).not.toBe(connection);
+    const listed: Array<{ connection: string }> = await query("connection:forOrganization", { organization: "org" });
+    expect(listed.map((entry) => entry.connection).sort()).toEqual([connection, second.connection].sort());
+    expect(await query("connection:ofOrganization", { organization: "org" })).toMatchObject({ status: "refused" });
+    expect(await run("tasks:get", { connection: second.connection, caller: CALLER, id: "abc/abc-1" })).toMatchObject({ status: "refused" });
+    expect(await getTask("abc/abc-1")).toMatchObject({ status: "found" });
   });
 });
